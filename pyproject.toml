@@ -14,7 +14,7 @@ dependencies = [
     "graphql-core>=3.3.1,<4",
     "python-slugify>=9.2.0,<10",
     "starlette>=1.10.0,<2",
-    "uvicorn[standard]~=0.54.0",
+    "uvicorn[standard]~=0.55.0",
 ]
 
 [dependency-groups]
