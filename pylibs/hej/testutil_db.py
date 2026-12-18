@@ -86,6 +86,31 @@ class DatabaseFixture:
             {"note_uuid": str(note_uuid), "label_uuid": str(label_uuid)},
         )
 
+    async def insert_attachment(
+        self,
+        *,
+        uuid: UUID,
+        note_uuid: UUID,
+        filename: str = "file.txt",
+        mime_type: str = "text/plain",
+        size: int = 0,
+        upload_date: datetime.datetime = datetime.datetime(
+            2000, 1, 1, 12, 0, 0
+        ),
+    ) -> UUID:
+        await self.insert(
+            "attachments",
+            {
+                "uuid": str(uuid),
+                "note_uuid": str(note_uuid),
+                "filename": filename,
+                "mime_type": mime_type,
+                "size": size,
+                "upload_date": db_datetime(upload_date),
+            },
+        )
+        return uuid
+
     async def select_all_rows(self, table_name: LiteralString) -> list[Row]:
         rows_iter = self.db.execute_fetchall(f"SELECT * FROM {table_name}")
         return [row async for row in rows_iter]

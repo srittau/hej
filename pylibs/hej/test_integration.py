@@ -1,14 +1,20 @@
+import datetime
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any, Final, cast
 from uuid import UUID
 
+import httpx2
 import pytest
 from asserts import assert_json_subset
 from graphql import GraphQLSchema
 from pytest_mock import MockerFixture, mocker
+from starlette.applications import Starlette
+from starlette.routing import Mount
 
 from hej.db import Database
+from hej.files import file_routes
 from hej.testutil_db import DatabaseFixture, db_o
 from hej.testutil_gql import GQLFixture, gql_schema
 
@@ -1071,3 +1077,661 @@ class TestLabelNotes:
             "a": {"labels": [{"notes": [{"title": "New"}]}]},
             "b": {"labels": [{"notes": [{"favorite": True}]}]},
         }
+
+
+SESSION_KEY: Final = "test-session-key"
+
+
+@pytest.fixture
+def attachments_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    path = tmp_path / "attachments"
+    monkeypatch.setenv("HEJ_ATTACHMENTS_PATH", str(path))
+    return path
+
+
+@pytest.fixture
+async def http(
+    fix: IntegrationFixture,
+    attachments_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> AsyncGenerator[httpx2.AsyncClient]:
+    """An authenticated HTTP client for the /files endpoints."""
+    monkeypatch.setenv("HEJ_SESSION_KEY", SESSION_KEY)
+    app = Starlette(routes=[Mount("/files", routes=file_routes())])
+    async with httpx2.AsyncClient(
+        transport=httpx2.ASGITransport(app=app),
+        base_url="http://hej",
+        cookies={"HejSessionKey": SESSION_KEY},
+    ) as client:
+        yield client
+
+
+def attachment_files(attachments_dir: Path) -> dict[str, bytes]:
+    """Return the contents of all files in the attachments directory."""
+    if not attachments_dir.exists():
+        return {}
+    return {p.name: p.read_bytes() for p in attachments_dir.iterdir()}
+
+
+class TestUploadFile:
+    async def test_create(
+        self,
+        fix: IntegrationFixture,
+        http: httpx2.AsyncClient,
+        attachments_dir: Path,
+    ) -> None:
+        await fix.insert_note(uuid=UUID1)
+        response = await http.put(
+            f"/files/{UUID1}/My%20Image.png",
+            content=b"PNG data",
+            headers={"Content-Type": "image/png"},
+        )
+        assert response.status_code == 201
+        assert response.headers["Location"] == f"/files/{UUID1}/My%20Image.png"
+        assert_json_subset(
+            {"filename": "My Image.png", "mimeType": "image/png", "size": 8},
+            response.json(),
+        )
+        assert response.json()["uploadDate"].endswith("Z")
+        row = await fix.select_only_row("attachments")
+        assert row["note_uuid"] == str(UUID1)
+        assert row["filename"] == "My Image.png"
+        assert row["mime_type"] == "image/png"
+        assert row["size"] == 8
+        assert attachment_files(attachments_dir) == {row["uuid"]: b"PNG data"}
+
+    @pytest.mark.parametrize(
+        "content_type", [None, "application/octet-stream"]
+    )
+    async def test_guess_mime_type(
+        self,
+        fix: IntegrationFixture,
+        http: httpx2.AsyncClient,
+        content_type: str | None,
+    ) -> None:
+        await fix.insert_note(uuid=UUID1)
+        headers = {"Content-Type": content_type} if content_type else {}
+        response = await http.put(
+            f"/files/{UUID1}/doc.pdf", content=b"PDF", headers=headers
+        )
+        assert response.status_code == 201
+        assert response.json()["mimeType"] == "application/pdf"
+
+    async def test_replace(
+        self,
+        fix: IntegrationFixture,
+        http: httpx2.AsyncClient,
+        attachments_dir: Path,
+    ) -> None:
+        await fix.insert_note(uuid=UUID1)
+        await fix.insert_attachment(
+            uuid=UUID2,
+            note_uuid=UUID1,
+            filename="notes.txt",
+            mime_type="text/plain",
+            size=3,
+        )
+        attachments_dir.mkdir()
+        (attachments_dir / str(UUID2)).write_bytes(b"old")
+        response = await http.put(
+            f"/files/{UUID1}/NOTES.TXT",
+            content=b"new content",
+            headers={"Content-Type": "text/markdown"},
+        )
+        assert response.status_code == 200
+        assert "Location" not in response.headers
+        assert_json_subset(
+            {
+                "filename": "notes.txt",
+                "mimeType": "text/markdown",
+                "size": 11,
+            },
+            response.json(),
+        )
+        row = await fix.select_only_row("attachments")
+        assert row["uuid"] == str(UUID2)
+        assert row["filename"] == "notes.txt"
+        assert row["mime_type"] == "text/markdown"
+        assert row["size"] == 11
+        assert row["upload_date"] != "2000-01-01 12:00:00"
+        assert attachment_files(attachments_dir) == {
+            str(UUID2): b"new content"
+        }
+
+    async def test_create_only(
+        self, fix: IntegrationFixture, http: httpx2.AsyncClient
+    ) -> None:
+        await fix.insert_note(uuid=UUID1)
+        response = await http.put(
+            f"/files/{UUID1}/a.txt",
+            content=b"a",
+            headers={"If-None-Match": "*"},
+        )
+        assert response.status_code == 201
+
+    async def test_create_only_exists(
+        self,
+        fix: IntegrationFixture,
+        http: httpx2.AsyncClient,
+        attachments_dir: Path,
+    ) -> None:
+        await fix.insert_note(uuid=UUID1)
+        await fix.insert_attachment(
+            uuid=UUID2, note_uuid=UUID1, filename="a.txt", size=3
+        )
+        attachments_dir.mkdir()
+        (attachments_dir / str(UUID2)).write_bytes(b"old")
+        response = await http.put(
+            f"/files/{UUID1}/A.txt",
+            content=b"new",
+            headers={"If-None-Match": "*"},
+        )
+        assert response.status_code == 412
+        await fix.assert_only_row_equals("attachments", {"size": 3})
+        assert attachment_files(attachments_dir) == {str(UUID2): b"old"}
+
+    async def test_unknown_note(
+        self,
+        fix: IntegrationFixture,
+        http: httpx2.AsyncClient,
+        attachments_dir: Path,
+    ) -> None:
+        response = await http.put(f"/files/{UNKNOWN_UUID}/a.txt", content=b"a")
+        assert response.status_code == 404
+        assert await fix.select_all_rows("attachments") == []
+        assert attachment_files(attachments_dir) == {}
+
+    async def test_normalize_filename(
+        self, fix: IntegrationFixture, http: httpx2.AsyncClient
+    ) -> None:
+        await fix.insert_note(uuid=UUID1)
+        # "Bär.txt" with a decomposed "ä"
+        response = await http.put(
+            f"/files/{UUID1}/Ba%CC%88r.txt", content=b"a"
+        )
+        assert response.status_code == 201
+        assert response.json()["filename"] == "B\u00e4r.txt"
+        await fix.assert_only_row_equals(
+            "attachments", {"filename": "B\u00e4r.txt"}
+        )
+        response = await http.get(f"/files/{UUID1}/B%C3%A4r.txt")
+        assert response.status_code == 200
+        response = await http.get(f"/files/{UUID1}/Ba%CC%88r.txt")
+        assert response.status_code == 200
+
+    @pytest.mark.parametrize("chunked", [False, True])
+    async def test_too_large(
+        self,
+        fix: IntegrationFixture,
+        http: httpx2.AsyncClient,
+        attachments_dir: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        chunked: bool,
+    ) -> None:
+        monkeypatch.setattr("hej.files.MAX_FILE_SIZE", 5)
+        await fix.insert_note(uuid=UUID1)
+        await http.put(f"/files/{UUID1}/a.txt", content=b"12345")
+
+        async def chunks() -> AsyncGenerator[bytes]:
+            yield b"123"
+            yield b"456"
+
+        # Without a Content-Length, the size is only known while receiving.
+        response = await http.put(
+            f"/files/{UUID1}/a.txt",
+            content=chunks() if chunked else b"123456",
+        )
+        assert response.status_code == 413
+        await fix.assert_only_row_equals("attachments", {"size": 5})
+        assert list(attachment_files(attachments_dir).values()) == [b"12345"]
+
+    @pytest.mark.parametrize("filename", ["a%01b", "%20a.txt", "a%5Cb"])
+    async def test_invalid_filename(
+        self,
+        fix: IntegrationFixture,
+        http: httpx2.AsyncClient,
+        attachments_dir: Path,
+        filename: str,
+    ) -> None:
+        await fix.insert_note(uuid=UUID1)
+        response = await http.put(f"/files/{UUID1}/{filename}", content=b"a")
+        assert response.status_code == 400
+        assert await fix.select_all_rows("attachments") == []
+        assert attachment_files(attachments_dir) == {}
+
+    @pytest.mark.parametrize("session_key", [None, "wrong"])
+    async def test_unauthenticated(
+        self,
+        fix: IntegrationFixture,
+        http: httpx2.AsyncClient,
+        session_key: str | None,
+    ) -> None:
+        await fix.insert_note(uuid=UUID1)
+        http.cookies.clear()
+        if session_key is not None:
+            http.cookies.set("HejSessionKey", session_key)
+        response = await http.put(f"/files/{UUID1}/a.txt", content=b"a")
+        assert response.status_code == 401
+        assert await fix.select_all_rows("attachments") == []
+
+
+class TestDownloadFile:
+    async def insert_file(
+        self,
+        fix: IntegrationFixture,
+        attachments_dir: Path,
+        filename: str,
+        mime_type: str,
+        content: bytes = b"content",
+    ) -> None:
+        await fix.insert_note(uuid=UUID1)
+        await fix.insert_attachment(
+            uuid=UUID2,
+            note_uuid=UUID1,
+            filename=filename,
+            mime_type=mime_type,
+            size=len(content),
+        )
+        attachments_dir.mkdir()
+        (attachments_dir / str(UUID2)).write_bytes(content)
+
+    async def test_inline(
+        self,
+        fix: IntegrationFixture,
+        http: httpx2.AsyncClient,
+        attachments_dir: Path,
+    ) -> None:
+        await self.insert_file(
+            fix, attachments_dir, "Bild.png", "image/png", b"PNG data"
+        )
+        response = await http.get(f"/files/{UUID1}/bild.PNG")
+        assert response.status_code == 200
+        assert response.content == b"PNG data"
+        assert response.headers["Content-Type"] == "image/png"
+        assert (
+            response.headers["Content-Disposition"]
+            == 'inline; filename="Bild.png"'
+        )
+        assert response.headers["Content-Security-Policy"] == "sandbox"
+        assert response.headers["X-Content-Type-Options"] == "nosniff"
+        assert response.headers["Cache-Control"] == "private, no-cache"
+
+    async def test_download(
+        self,
+        fix: IntegrationFixture,
+        http: httpx2.AsyncClient,
+        attachments_dir: Path,
+    ) -> None:
+        await self.insert_file(
+            fix, attachments_dir, "Seite ä.html", "text/html"
+        )
+        response = await http.get(f"/files/{UUID1}/Seite%20%C3%A4.html")
+        assert response.status_code == 200
+        assert response.headers["Content-Type"].startswith("text/html")
+        assert (
+            response.headers["Content-Disposition"]
+            == "attachment; filename*=utf-8''Seite%20%C3%A4.html"
+        )
+        assert response.headers["Content-Security-Policy"] == "sandbox"
+
+    async def test_pdf_not_sandboxed(
+        self,
+        fix: IntegrationFixture,
+        http: httpx2.AsyncClient,
+        attachments_dir: Path,
+    ) -> None:
+        await self.insert_file(
+            fix, attachments_dir, "a.pdf", "application/pdf"
+        )
+        response = await http.get(f"/files/{UUID1}/a.pdf")
+        assert response.status_code == 200
+        assert response.headers["Content-Disposition"].startswith("inline;")
+        assert "Content-Security-Policy" not in response.headers
+
+    async def test_range(
+        self,
+        fix: IntegrationFixture,
+        http: httpx2.AsyncClient,
+        attachments_dir: Path,
+    ) -> None:
+        await self.insert_file(
+            fix, attachments_dir, "a.mp4", "video/mp4", b"0123456789"
+        )
+        response = await http.get(
+            f"/files/{UUID1}/a.mp4", headers={"Range": "bytes=2-4"}
+        )
+        assert response.status_code == 206
+        assert response.content == b"234"
+
+    async def test_unknown_attachment(
+        self,
+        fix: IntegrationFixture,
+        http: httpx2.AsyncClient,
+        attachments_dir: Path,
+    ) -> None:
+        await self.insert_file(fix, attachments_dir, "a.txt", "text/plain")
+        response = await http.get(f"/files/{UUID1}/b.txt")
+        assert response.status_code == 404
+        response = await http.get(f"/files/{UNKNOWN_UUID}/a.txt")
+        assert response.status_code == 404
+        response = await http.get("/files/not-a-uuid/a.txt")
+        assert response.status_code == 404
+
+    async def test_file_missing_on_disk(
+        self, fix: IntegrationFixture, http: httpx2.AsyncClient
+    ) -> None:
+        await fix.insert_note(uuid=UUID1)
+        await fix.insert_attachment(
+            uuid=UUID2, note_uuid=UUID1, filename="a.txt"
+        )
+        response = await http.get(f"/files/{UUID1}/a.txt")
+        assert response.status_code == 404
+
+    @pytest.mark.parametrize("session_key", [None, "wrong"])
+    async def test_unauthenticated(
+        self,
+        fix: IntegrationFixture,
+        http: httpx2.AsyncClient,
+        attachments_dir: Path,
+        session_key: str | None,
+    ) -> None:
+        await self.insert_file(fix, attachments_dir, "a.txt", "text/plain")
+        http.cookies.clear()
+        if session_key is not None:
+            http.cookies.set("HejSessionKey", session_key)
+        response = await http.get(f"/files/{UUID1}/a.txt")
+        assert response.status_code == 401
+
+
+class TestNoteAttachments:
+    async def test_attachments(self, fix: IntegrationFixture) -> None:
+        await fix.insert_note(uuid=UUID1)
+        await fix.insert_note(uuid=UUID2)
+        await fix.insert_attachment(
+            uuid=UUID3,
+            note_uuid=UUID1,
+            filename="b c.png",
+            mime_type="image/png",
+            size=1234,
+            upload_date=datetime.datetime(2020, 5, 6, 7, 8, 9),
+        )
+        await fix.insert_attachment(
+            uuid=UNKNOWN_UUID, note_uuid=UUID1, filename="A.txt"
+        )
+        response = await fix.gql(
+            """
+                query($a: ID!, $b: ID!) {
+                    a: notes(uuid: $a) {
+                        attachments {
+                            filename
+                            mimeType
+                            size
+                            uploadDate
+                            url
+                            note { uuid }
+                        }
+                    }
+                    b: notes(uuid: $b) { attachments { filename } }
+                }
+            """,
+            {"a": str(UUID1), "b": str(UUID2)},
+        )
+        assert response == {
+            "a": [
+                {
+                    "attachments": [
+                        {
+                            "filename": "A.txt",
+                            "mimeType": "text/plain",
+                            "size": 0,
+                            "uploadDate": "2000-01-01T12:00:00Z",
+                            "url": f"/files/{UUID1}/A.txt",
+                            "note": {"uuid": str(UUID1)},
+                        },
+                        {
+                            "filename": "b c.png",
+                            "mimeType": "image/png",
+                            "size": 1234,
+                            "uploadDate": "2020-05-06T07:08:09Z",
+                            "url": f"/files/{UUID1}/b%20c.png",
+                            "note": {"uuid": str(UUID1)},
+                        },
+                    ]
+                }
+            ],
+            "b": [{"attachments": []}],
+        }
+
+
+RENAME_ATTACHMENT: Final = """
+    mutation($n: ID!, $f: String!, $nf: String!) {
+        renameAttachment(noteUUID: $n, filename: $f, newFilename: $nf) {
+            __typename
+            ... on Attachment { filename url }
+            ... on UserError { message }
+            ... on UnknownItemError { missingType }
+        }
+    }
+"""
+
+
+class TestRenameAttachment:
+    async def test_rename(self, fix: IntegrationFixture) -> None:
+        await fix.insert_note(uuid=UUID1)
+        await fix.insert_attachment(
+            uuid=UUID2, note_uuid=UUID1, filename="old.txt"
+        )
+        response = await fix.gql(
+            RENAME_ATTACHMENT,
+            {"n": str(UUID1), "f": "OLD.txt", "nf": "neu ä.txt"},
+        )
+        assert response == {
+            "renameAttachment": {
+                "__typename": "Attachment",
+                "filename": "neu ä.txt",
+                "url": f"/files/{UUID1}/neu%20%C3%A4.txt",
+            }
+        }
+        await fix.assert_only_row_equals(
+            "attachments",
+            {
+                "uuid": UUID2,
+                "filename": "neu ä.txt",
+                "upload_date": "2000-01-01 12:00:00",
+            },
+        )
+        assert await note_last_changed(fix, UUID1) == OLD_LAST_CHANGED
+
+    async def test_normalize_filenames(self, fix: IntegrationFixture) -> None:
+        await fix.insert_note(uuid=UUID1)
+        await fix.insert_attachment(
+            uuid=UUID2, note_uuid=UUID1, filename="B\u00e4r.txt"
+        )
+        response = await fix.gql(
+            RENAME_ATTACHMENT,
+            {"n": str(UUID1), "f": "Ba\u0308r.txt", "nf": "Bo\u0308r.txt"},
+        )
+        assert response["renameAttachment"]["filename"] == "B\u00f6r.txt"
+        await fix.assert_only_row_equals(
+            "attachments", {"filename": "B\u00f6r.txt"}
+        )
+
+    async def test_change_case(self, fix: IntegrationFixture) -> None:
+        await fix.insert_note(uuid=UUID1)
+        await fix.insert_attachment(
+            uuid=UUID2, note_uuid=UUID1, filename="a.txt"
+        )
+        response = await fix.gql(
+            RENAME_ATTACHMENT, {"n": str(UUID1), "f": "a.txt", "nf": "A.txt"}
+        )
+        assert response["renameAttachment"]["filename"] == "A.txt"
+
+    async def test_duplicate(self, fix: IntegrationFixture) -> None:
+        await fix.insert_note(uuid=UUID1)
+        await fix.insert_attachment(
+            uuid=UUID2, note_uuid=UUID1, filename="a.txt"
+        )
+        await fix.insert_attachment(
+            uuid=UUID3, note_uuid=UUID1, filename="b.txt"
+        )
+        response = await fix.gql(
+            RENAME_ATTACHMENT, {"n": str(UUID1), "f": "a.txt", "nf": "B.TXT"}
+        )
+        assert_json_subset(
+            {"renameAttachment": {"__typename": "DuplicateItemError"}},
+            response,
+        )
+        await fix.assert_one_row_equals(
+            "attachments", {"uuid": UUID2, "filename": "a.txt"}
+        )
+
+    async def test_invalid_filename(self, fix: IntegrationFixture) -> None:
+        await fix.insert_note(uuid=UUID1)
+        await fix.insert_attachment(
+            uuid=UUID2, note_uuid=UUID1, filename="a.txt"
+        )
+        response = await fix.gql(
+            RENAME_ATTACHMENT, {"n": str(UUID1), "f": "a.txt", "nf": "x/y"}
+        )
+        assert_json_subset(
+            {"renameAttachment": {"__typename": "ValueError"}}, response
+        )
+        await fix.assert_only_row_equals("attachments", {"filename": "a.txt"})
+
+    @pytest.mark.parametrize(
+        ("note_uuid", "filename", "missing_type"),
+        [
+            ("invalid", "a.txt", "Note"),
+            (str(UNKNOWN_UUID), "a.txt", "Note"),
+            (str(UUID1), "b.txt", "Attachment"),
+        ],
+    )
+    async def test_unknown(
+        self,
+        fix: IntegrationFixture,
+        note_uuid: str,
+        filename: str,
+        missing_type: str,
+    ) -> None:
+        await fix.insert_note(uuid=UUID1)
+        await fix.insert_attachment(
+            uuid=UUID2, note_uuid=UUID1, filename="a.txt"
+        )
+        response = await fix.gql(
+            RENAME_ATTACHMENT, {"n": note_uuid, "f": filename, "nf": "c.txt"}
+        )
+        assert_json_subset(
+            {
+                "renameAttachment": {
+                    "__typename": "UnknownItemError",
+                    "missingType": missing_type,
+                }
+            },
+            response,
+        )
+        await fix.assert_only_row_equals("attachments", {"filename": "a.txt"})
+
+
+DELETE_ATTACHMENT: Final = """
+    mutation($n: ID!, $f: String!) {
+        deleteAttachment(noteUUID: $n, filename: $f)
+    }
+"""
+
+
+class TestDeleteAttachment:
+    async def test_delete(
+        self, fix: IntegrationFixture, attachments_dir: Path
+    ) -> None:
+        await fix.insert_note(uuid=UUID1)
+        await fix.insert_attachment(
+            uuid=UUID2, note_uuid=UUID1, filename="a.txt"
+        )
+        await fix.insert_attachment(
+            uuid=UUID3, note_uuid=UUID1, filename="b.txt"
+        )
+        attachments_dir.mkdir()
+        (attachments_dir / str(UUID2)).write_bytes(b"a")
+        (attachments_dir / str(UUID3)).write_bytes(b"b")
+        response = await fix.gql(
+            DELETE_ATTACHMENT, {"n": str(UUID1), "f": "A.TXT"}
+        )
+        assert response == {"deleteAttachment": True}
+        await fix.assert_only_row_equals("attachments", {"uuid": UUID3})
+        assert attachment_files(attachments_dir) == {str(UUID3): b"b"}
+        assert await note_last_changed(fix, UUID1) == OLD_LAST_CHANGED
+
+    async def test_normalize_filename(self, fix: IntegrationFixture) -> None:
+        await fix.insert_note(uuid=UUID1)
+        await fix.insert_attachment(
+            uuid=UUID2, note_uuid=UUID1, filename="B\u00e4r.txt"
+        )
+        response = await fix.gql(
+            DELETE_ATTACHMENT, {"n": str(UUID1), "f": "Ba\u0308r.txt"}
+        )
+        assert response == {"deleteAttachment": True}
+        assert await fix.select_all_rows("attachments") == []
+
+    async def test_file_missing_on_disk(
+        self, fix: IntegrationFixture, attachments_dir: Path
+    ) -> None:
+        await fix.insert_note(uuid=UUID1)
+        await fix.insert_attachment(
+            uuid=UUID2, note_uuid=UUID1, filename="a.txt"
+        )
+        response = await fix.gql(
+            DELETE_ATTACHMENT, {"n": str(UUID1), "f": "a.txt"}
+        )
+        assert response == {"deleteAttachment": True}
+        assert await fix.select_all_rows("attachments") == []
+
+    @pytest.mark.parametrize(
+        ("note_uuid", "filename"),
+        [
+            ("invalid", "a.txt"),
+            (str(UNKNOWN_UUID), "a.txt"),
+            (str(UUID1), "b.txt"),
+        ],
+    )
+    async def test_unknown(
+        self,
+        fix: IntegrationFixture,
+        attachments_dir: Path,
+        note_uuid: str,
+        filename: str,
+    ) -> None:
+        await fix.insert_note(uuid=UUID1)
+        await fix.insert_attachment(
+            uuid=UUID2, note_uuid=UUID1, filename="a.txt"
+        )
+        attachments_dir.mkdir()
+        (attachments_dir / str(UUID2)).write_bytes(b"a")
+        response = await fix.gql(
+            DELETE_ATTACHMENT, {"n": note_uuid, "f": filename}
+        )
+        assert response == {"deleteAttachment": False}
+        await fix.assert_only_row_equals("attachments", {"uuid": UUID2})
+        assert attachment_files(attachments_dir) == {str(UUID2): b"a"}
+
+
+class TestDeleteNoteAttachments:
+    async def test_delete_note_removes_files(
+        self, fix: IntegrationFixture, attachments_dir: Path
+    ) -> None:
+        await fix.insert_note(uuid=UUID1)
+        await fix.insert_note(uuid=UUID2)
+        await fix.insert_attachment(
+            uuid=UUID3, note_uuid=UUID1, filename="a.txt"
+        )
+        await fix.insert_attachment(
+            uuid=UNKNOWN_UUID, note_uuid=UUID2, filename="a.txt"
+        )
+        attachments_dir.mkdir()
+        (attachments_dir / str(UUID3)).write_bytes(b"1")
+        (attachments_dir / str(UNKNOWN_UUID)).write_bytes(b"2")
+        response = await fix.gql(
+            "mutation($u: ID!) { deleteNote(uuid: $u) }", {"u": str(UUID1)}
+        )
+        assert response == {"deleteNote": True}
+        await fix.assert_only_row_equals("attachments", {"uuid": UNKNOWN_UUID})
+        assert attachment_files(attachments_dir) == {str(UNKNOWN_UUID): b"2"}

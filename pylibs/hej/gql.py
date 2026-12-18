@@ -35,20 +35,27 @@ from graphql.execution.collect_fields import (
 )
 from starlette.requests import Request
 
+from hej.attachment import (
+    Attachment,
+    normalize_filename,
+    validate_filename,
+)
 from hej.auth import authenticate, check_session_key
 from hej.colors import Color, validate_rgb_color
 from hej.db import (
     Transaction,
     attach_note_label,
     db_url,
+    delete_attachment,
     delete_label,
-    delete_note,
     detach_note_label,
     insert_label,
     insert_note,
     open_transaction,
+    rename_attachment,
     select_all_labels,
     select_all_notes,
+    select_attachments_by_note,
     select_favorited_labels,
     select_label_by_slug,
     select_labels_by_note,
@@ -59,8 +66,10 @@ from hej.db import (
 )
 from hej.debug import debug
 from hej.exc import DuplicateItemError, UnknownItemError
+from hej.files import file_url, remove_attachment_files
 from hej.label import Label, normalize_label_name
 from hej.note import Note
+from hej.notes_s import delete_note_with_attachments
 from hej.slug import slugify
 
 LOGGER = logging.getLogger(__name__)
@@ -169,6 +178,9 @@ user_error = InterfaceType("UserError", resolve_result_type)
 create_label_result = UnionType("CreateLabelResult", resolve_result_type)
 update_label_result = UnionType("UpdateLabelResult", resolve_result_type)
 note_result = UnionType("NoteResult", resolve_result_type)
+rename_attachment_result = UnionType(
+    "RenameAttachmentResult", resolve_result_type
+)
 
 note = ObjectType("Note")
 
@@ -191,6 +203,35 @@ async def resolve_note_labels(
 async def _load_labels_by_note() -> dict[UUID, list[Label]]:
     async with open_transaction(db_url()) as db:
         return await select_labels_by_note(db)
+
+
+@note.field("attachments")
+@require_auth
+async def resolve_note_attachments(
+    note: Note, _: GraphQLResolveInfo[InfoContext]
+) -> list[Attachment]:
+    async with open_transaction(db_url()) as db:
+        return await select_attachments_by_note(db, note.uuid)
+
+
+attachment = ObjectType("Attachment")
+
+
+@attachment.field("url")
+@require_auth
+async def resolve_attachment_url(
+    attachment: Attachment, _: GraphQLResolveInfo[InfoContext]
+) -> str:
+    return file_url(attachment.note_uuid, attachment.filename)
+
+
+@attachment.field("note")
+@require_auth
+async def resolve_attachment_note(
+    attachment: Attachment, _: GraphQLResolveInfo[InfoContext]
+) -> Note:
+    async with open_transaction(db_url()) as db:
+        return await select_note(db, attachment.note_uuid)
 
 
 label = ObjectType("Label")
@@ -383,10 +424,10 @@ async def resolve_delete_label(
             return True
 
 
-def _unknown_item_error(missing_type: str, uuid: str) -> GQLUnknownItemError:
+def _unknown_item_error(missing_type: str, id: str) -> GQLUnknownItemError:
     return {
         "__typename": "UnknownItemError",
-        "message": f"unknown {missing_type.lower()} '{uuid}'",
+        "message": f"unknown {missing_type.lower()} '{id}'",
         "missing_type": missing_type,
     }
 
@@ -512,13 +553,71 @@ async def resolve_delete_note(
     except ValueError:
         return False
 
+    try:
+        await delete_note_with_attachments(uuid_o)
+    except UnknownItemError:
+        return False
+    return True
+
+
+@mutation.field("renameAttachment")
+@require_auth
+async def resolve_rename_attachment(
+    _: None,
+    __: GraphQLResolveInfo[InfoContext],
+    *,
+    note_uuid: str,
+    filename: str,
+    new_filename: str,
+) -> Attachment | GQLUnknownItemError | GQLDuplicateItemError | GQLValueError:
+    try:
+        note_uuid_o = UUID(note_uuid)
+    except ValueError:
+        return _unknown_item_error("Note", note_uuid)
+    filename = normalize_filename(filename)
+    new_filename = normalize_filename(new_filename)
+    try:
+        validate_filename(new_filename)
+    except ValueError as exc:
+        return {"__typename": "ValueError", "message": str(exc)}
+
     async with open_transaction(db_url()) as db:
         try:
-            await delete_note(db, uuid_o)
+            await select_note(db, note_uuid_o)
+        except UnknownItemError:
+            return _unknown_item_error("Note", note_uuid)
+        try:
+            return await rename_attachment(
+                db, note_uuid_o, filename, new_filename
+            )
+        except UnknownItemError:
+            return _unknown_item_error("Attachment", filename)
+        except DuplicateItemError as exc:
+            return {"__typename": "DuplicateItemError", "message": str(exc)}
+
+
+@mutation.field("deleteAttachment")
+@require_auth
+async def resolve_delete_attachment(
+    _: None,
+    __: GraphQLResolveInfo[InfoContext],
+    *,
+    note_uuid: str,
+    filename: str,
+) -> bool:
+    try:
+        note_uuid_o = UUID(note_uuid)
+    except ValueError:
+        return False
+
+    filename = normalize_filename(filename)
+    async with open_transaction(db_url()) as db:
+        try:
+            attachment = await delete_attachment(db, note_uuid_o, filename)
         except UnknownItemError:
             return False
-        else:
-            return True
+    await remove_attachment_files([attachment])
+    return True
 
 
 def bind_schema() -> GraphQLSchema:
@@ -530,7 +629,9 @@ def bind_schema() -> GraphQLSchema:
         create_label_result,
         update_label_result,
         note_result,
+        rename_attachment_result,
         note,
+        attachment,
         label,
         query,
         mutation,

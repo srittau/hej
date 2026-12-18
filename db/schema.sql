@@ -22,3 +22,13 @@ CREATE TABLE note_labels(
 );
 
 CREATE INDEX note_labels_label_uuid ON note_labels(label_uuid);
+
+CREATE TABLE attachments(
+    uuid BLOB PRIMARY KEY,  -- valid UUID, also the file name on disk
+    note_uuid BLOB NOT NULL REFERENCES notes(uuid) ON DELETE CASCADE,
+    filename TEXT NOT NULL COLLATE NOCASE,  -- user-visible, unique per note
+    mime_type TEXT NOT NULL,  -- e.g. "image/png"
+    size INTEGER NOT NULL,  -- in bytes
+    upload_date TEXT NOT NULL,  -- YYYY-MM-DD HH:MM:SS
+    UNIQUE (note_uuid, filename)
+);

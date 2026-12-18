@@ -18,6 +18,7 @@ from aiosqlite import Connection
 from dbupgrade import MAX_API_LEVEL, MAX_VERSION, VersionInfo, db_upgrade
 from dbupgrade.result import UpgradeResult
 
+from hej.attachment import Attachment
 from hej.colors import Color, validate_rgb_color
 from hej.exc import DBMigrationError, DuplicateItemError, UnknownItemError
 from hej.label import Label
@@ -483,6 +484,170 @@ async def delete_note(db: _ConnectionBase, uuid: UUID) -> None:
     )
     if rowcount == 0:
         raise UnknownItemError("notes", uuid)
+
+
+async def select_attachments_by_note(
+    db: _ConnectionBase, note_uuid: UUID
+) -> list[Attachment]:
+    """Return all attachments of a note, sorted by filename.
+
+    Return an empty list if the note does not exist.
+    """
+    rows = db.execute_fetchall(
+        "SELECT * FROM attachments WHERE note_uuid = ? ORDER BY filename",
+        [str(note_uuid)],
+    )
+    return [_attachment_from_db(row) async for row in rows]
+
+
+async def select_attachment(
+    db: _ConnectionBase, note_uuid: UUID, filename: str
+) -> Attachment:
+    """Return the attachment of a note with the given filename.
+
+    The filename must already be normalized. Filenames are compared
+    case-insensitively. Raise UnknownItemError if the note or the
+    attachment does not exist.
+    """
+    row = await db.execute_fetchone(
+        "attachments",
+        filename,
+        "SELECT * FROM attachments WHERE note_uuid = ? AND filename = ?",
+        [str(note_uuid), filename],
+    )
+    return _attachment_from_db(row)
+
+
+async def insert_attachment(
+    db: _ConnectionBase,
+    note_uuid: UUID,
+    filename: str,
+    mime_type: str,
+    size: int,
+    *,
+    uuid: UUID | None = None,
+) -> Attachment:
+    """Insert a new attachment for a note.
+
+    The attachment's UUID, which also names the file on disk, is `uuid`
+    or a newly generated one. The filename must already be normalized and
+    validated.
+    Raise UnknownItemError if the note does not exist and
+    DuplicateItemError if the note already has an attachment with the
+    same filename (ignoring case).
+    """
+    await select_note(db, note_uuid)
+    if await attachment_exists(db, note_uuid, filename):
+        raise DuplicateItemError("attachments", filename)
+    if uuid is None:
+        uuid = uuid4()
+    now = datetime.datetime.now(datetime.UTC).replace(microsecond=0)
+    await db.execute(
+        "INSERT INTO attachments"
+        "(uuid, note_uuid, filename, mime_type, size, upload_date) "
+        "VALUES(?, ?, ?, ?, ?, ?)",
+        [
+            str(uuid),
+            str(note_uuid),
+            filename,
+            mime_type,
+            size,
+            db_datetime(now),
+        ],
+    )
+    return Attachment(uuid, note_uuid, filename, mime_type, size, now)
+
+
+async def replace_attachment(
+    db: _ConnectionBase,
+    note_uuid: UUID,
+    filename: str,
+    mime_type: str,
+    size: int,
+) -> Attachment:
+    """Update an attachment's metadata after its file was replaced.
+
+    The attachment keeps its UUID and filename. Its upload date is set to
+    now. Raise UnknownItemError if the note or the attachment does not
+    exist.
+    """
+    attachment = await select_attachment(db, note_uuid, filename)
+    now = datetime.datetime.now(datetime.UTC).replace(microsecond=0)
+    await db.execute(
+        "UPDATE attachments SET mime_type = ?, size = ?, upload_date = ? "
+        "WHERE uuid = ?",
+        [mime_type, size, db_datetime(now), str(attachment.uuid)],
+    )
+    attachment.mime_type = mime_type
+    attachment.size = size
+    attachment.upload_date = now
+    return attachment
+
+
+async def rename_attachment(
+    db: _ConnectionBase, note_uuid: UUID, filename: str, new_filename: str
+) -> Attachment:
+    """Rename an attachment of a note.
+
+    Both filenames must already be normalized, and the new filename must
+    be validated. Renaming an attachment
+    to a name that differs only in case is allowed. Raise UnknownItemError
+    if the note or the attachment does not exist and DuplicateItemError if
+    another attachment of the note already has the new filename (ignoring
+    case).
+    """
+    attachment = await select_attachment(db, note_uuid, filename)
+    if await db.row_exists(
+        "SELECT 1 FROM attachments "
+        "WHERE note_uuid = ? AND filename = ? AND uuid != ?",
+        [str(note_uuid), new_filename, str(attachment.uuid)],
+    ):
+        raise DuplicateItemError("attachments", new_filename)
+    await db.execute(
+        "UPDATE attachments SET filename = ? WHERE uuid = ?",
+        [new_filename, str(attachment.uuid)],
+    )
+    attachment.filename = new_filename
+    return attachment
+
+
+async def delete_attachment(
+    db: _ConnectionBase, note_uuid: UUID, filename: str
+) -> Attachment:
+    """Delete an attachment of a note and return the deleted attachment.
+
+    The file on disk is not touched. Raise UnknownItemError if the note
+    or the attachment does not exist.
+    """
+    attachment = await select_attachment(db, note_uuid, filename)
+    await db.execute(
+        "DELETE FROM attachments WHERE uuid = ?", [str(attachment.uuid)]
+    )
+    return attachment
+
+
+async def attachment_exists(
+    db: _ConnectionBase, note_uuid: UUID, filename: str
+) -> bool:
+    """Return whether a note has an attachment with the given filename.
+
+    Filenames are compared case-insensitively.
+    """
+    return await db.row_exists(
+        "SELECT 1 FROM attachments WHERE note_uuid = ? AND filename = ?",
+        [str(note_uuid), filename],
+    )
+
+
+def _attachment_from_db(row: Row) -> Attachment:
+    return Attachment(
+        UUID(row["uuid"]),
+        UUID(row["note_uuid"]),
+        row["filename"],
+        row["mime_type"],
+        row["size"],
+        datetime_from_db(row["upload_date"]),
+    )
 
 
 def _label_from_db(row: Row) -> Label:

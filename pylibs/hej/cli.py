@@ -16,7 +16,6 @@ from hej.exc import UnknownItemError
 from .db import (
     Transaction,
     db_path,
-    delete_note,
     initialize_db,
     insert_note,
     open_transaction,
@@ -25,6 +24,7 @@ from .db import (
     update_note,
 )
 from .note import Note
+from .notes_s import delete_note_with_attachments
 
 list_ = list
 
@@ -123,12 +123,10 @@ def view(ctx: Context, *, uuid: UUID) -> None:
 @click.argument("uuid", type=click.UUID)
 @click.pass_context
 def delete(ctx: Context, *, uuid: UUID) -> None:
-    async def remove_note() -> None:
-        async with transaction(ctx.obj["db_path"]) as db:
-            await delete_note(db, uuid)
-
+    path: Path = ctx.obj["db_path"]
+    initialize_db(path)
     try:
-        asyncio.run(remove_note())
+        asyncio.run(delete_note_with_attachments(uuid, database=path))
     except UnknownItemError:
         raise BadParameter(f"unknown note '{uuid}'", param_hint="uuid")
 

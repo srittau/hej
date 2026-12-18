@@ -5,3 +5,4 @@
 __pycache__
 
 /test-db/hej.sqlite*
+/test-db/hej-attachments/

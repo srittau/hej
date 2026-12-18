@@ -58,6 +58,29 @@ type Label {
 }
 
 """
+A file attached to a note.
+
+Attachments are uploaded and downloaded via plain HTTP at their `url`, not
+via GraphQL: `GET` downloads the file, `PUT` uploads it with the file
+content as request body, replacing an existing attachment of the same name
+unless the request has an `If-None-Match: *` header.
+"""
+type Attachment {
+  "The note this file is attached to."
+  note: Note!
+  "Filename, unique per note (ignoring case)."
+  filename: String!
+  "MIME type, e.g. `image/png`, possibly with parameters."
+  mimeType: String!
+  "File size in bytes."
+  size: Int!
+  "Date the file was uploaded or last replaced."
+  uploadDate: DateTime!
+  "Absolute URL path to download or replace the file, e.g. `/files/…/a.png`."
+  url: String!
+}
+
+"""
 A note.
 """
 type Note {
@@ -75,6 +98,8 @@ type Note {
   lastChanged: DateTime!
   "Labels attached to this note."
   labels: [Label!]!
+  "Files attached to this note, sorted by filename."
+  attachments: [Attachment!]!
 }
 
 type Query {
@@ -108,6 +133,11 @@ union UpdateLabelResult =
   | ValueError
 
 union NoteResult = Note | UnknownItemError
+union RenameAttachmentResult =
+  | Attachment
+  | UnknownItemError
+  | DuplicateItemError
+  | ValueError
 
 type Mutation {
   """
@@ -203,8 +233,40 @@ type Mutation {
   """
   Delete an note.
 
+  This also deletes all files attached to the note.
+
   Return `true` if the note was deleted and `false` if the UUID was invalid
   or the note was unknown.
   """
   deleteNote(uuid: ID!): Boolean!
+
+  """
+  Rename a file attached to a note.
+
+  `filename` is matched ignoring case. Changing only the case of a filename
+  is allowed. Renaming does not update references in the note text, and does
+  not change the note's or the attachment's dates.
+
+  Return the renamed attachment. Return `UnknownItemError` if the note UUID
+  is invalid or unknown, or the note has no attachment named `filename`.
+  Return `DuplicateItemError` if another attachment of the note is already
+  named `newFilename` (ignoring case) and `ValueError` if `newFilename` is
+  not a valid filename.
+  """
+  renameAttachment(
+    noteUUID: ID!
+    filename: String!
+    newFilename: String!
+  ): RenameAttachmentResult!
+
+  """
+  Delete a file attached to a note.
+
+  `filename` is matched ignoring case. Deleting does not update references
+  in the note text.
+
+  Return `true` if the attachment was deleted and `false` if the note UUID
+  was invalid or unknown, or the note has no attachment named `filename`.
+  """
+  deleteAttachment(noteUUID: ID!, filename: String!): Boolean!
 }

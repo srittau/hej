@@ -14,6 +14,7 @@ from starlette.staticfiles import StaticFiles
 from .db import migrate_db
 from .debug import debug
 from .exc import DBMigrationError
+from .files import file_routes
 from .gql import create_app as gql_app
 
 LOGGER = logging.getLogger(__name__)
@@ -50,6 +51,7 @@ def create_app() -> Starlette:
     app = Starlette(
         routes=[
             Mount("/graphql", gql_app()),
+            Mount("/files", routes=file_routes()),
             Mount(
                 "/assets",
                 StaticFiles(directory=static_path() / "assets"),

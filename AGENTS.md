@@ -20,7 +20,11 @@ timestamps.
 
 ```
 pylibs/hej/          Python backend package (flat; tests live alongside code)
-  app.py             Starlette app: mounts /graphql, serves static frontend
+  app.py             Starlette app: mounts /graphql and /files, serves
+                     static frontend
+  files.py           REST upload/download of attachments (/files/...)
+  attachment.py      `Attachment` dataclass, filename/MIME type helpers
+  *_s.py             Service layer, e.g. `notes_s.py` (see below)
   gql.py             Ariadne resolvers and schema binding
   db.py              DB connection/transaction helpers, queries, migrations
   auth.py            Session-key authentication (HejSessionKey cookie)
@@ -107,12 +111,25 @@ touched: `typecheck`, `lint`, `format-check`, and `test` for Python;
   this. Note the two DB datetime formats: `creation_date` uses
   `db_datetime()` (`YYYY-MM-DD HH:MM:SS`), `last_changed` uses
   `db_datetime_old()` (`YYYY-MM-DDTHH:MM:SSZ`).
+- Modules named `*_s.py` (e.g. `notes_s.py`) form the service layer
+  between data access (`db.py`, attachment file storage) and the
+  interfaces (GraphQL/REST API, CLI). Service functions implement
+  operations that the interfaces share, e.g. ones that must keep the
+  database and attachment files consistent, and manage their own
+  transactions. Interfaces call service functions instead of repeating
+  that logic.
 - Raise `UnknownItemError` from DB functions for missing rows. Resolvers
   translate that into the documented GraphQL result (`null`, `false`, or
   an empty list), not an error.
 - Configuration is read from `HEJ_*` environment variables
   (`HEJ_SESSION_KEY`, `HEJ_DB_PATH`, `HEJ_DB_SCHEMA_PATH`,
-  `HEJ_GQL_SCHEMA_PATH`, `HEJ_STATIC_PATH`, `HEJ_DEBUG`).
+  `HEJ_GQL_SCHEMA_PATH`, `HEJ_STATIC_PATH`, `HEJ_ATTACHMENTS_PATH`,
+  `HEJ_DEBUG`).
+- Attachment files are stored on disk in the attachments directory
+  (`files.attachments_path()`), named after the attachment's UUID, never
+  after the user-visible filename. Their metadata lives in the
+  `attachments` table. Uploads and downloads are plain REST at
+  `/files/{note-uuid}/{filename}` (see `files.py`), not GraphQL.
 
 ### TypeScript / React
 
