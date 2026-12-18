@@ -1,0 +1,20 @@
+.attachments {
+    margin-top: var(--mantine-spacing-md);
+    /* Leave room for the floating edit button. */
+    margin-bottom: 4rem;
+}
+
+.filename {
+    overflow-wrap: anywhere;
+}
+
+.size,
+.date {
+    white-space: nowrap;
+}
+
+@media (max-width: $mantine-breakpoint-xs) {
+    .date {
+        display: none;
+    }
+}

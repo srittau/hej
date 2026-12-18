@@ -21,3 +21,7 @@
 .labels {
     margin-top: -0.25rem;
 }
+
+.markdown img {
+    max-width: 100%;
+}

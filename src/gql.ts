@@ -8,9 +8,11 @@ import { AwesomeGraphQLClient, gql } from "awesome-graphql-client";
 import { useCallback } from "react";
 import { Params } from "react-router";
 
+import { Attachment, normalizeFilename, uniqueFilename } from "./Attachment.ts";
 import { Label } from "./Label.ts";
 import { Note, NoteMeta } from "./Note.ts";
 import { setAuthCookie, unsetAuthCookie } from "./auth.ts";
+import { UploadError, uploadFile } from "./files.ts";
 
 const REFETCH_MS = 60 * 1000;
 
@@ -704,4 +706,190 @@ export async function deleteNote(uuid: string): Promise<boolean> {
   >(DELETE_NOTE, { uuid });
   await queryClient.invalidateQueries({ queryKey: ["notes", "list"] });
   return deleteNote;
+}
+
+const GQL_ATTACHMENT_FRAGMENT = gql`
+  fragment AttachmentFragment on Attachment {
+    filename
+    mimeType
+    size
+    uploadDate
+    url
+  }
+`;
+
+const GQL_NOTE_ATTACHMENTS = gql`
+  ${GQL_ATTACHMENT_FRAGMENT}
+  query NoteAttachments($uuid: ID!) {
+    notes(uuid: $uuid) {
+      attachments {
+        ...AttachmentFragment
+      }
+    }
+  }
+`;
+
+type NoteAttachmentsVars = {
+  uuid: string;
+};
+
+interface NoteAttachmentsResponse {
+  notes: { attachments: Attachment[] }[];
+}
+
+const noteAttachmentsQuery = (noteUUID: string) => ({
+  queryKey: ["notes", "attachments", noteUUID],
+  queryFn: () =>
+    gqlClient
+      .request<NoteAttachmentsResponse, NoteAttachmentsVars>(
+        GQL_NOTE_ATTACHMENTS,
+        { uuid: noteUUID },
+      )
+      .then(({ notes }) => notes[0]?.attachments ?? []),
+});
+
+/** Return the attachments of a note, sorted by filename. */
+export function useNoteAttachments(noteUUID: string): readonly Attachment[] {
+  const { data } = useQuery(noteAttachmentsQuery(noteUUID));
+  return data ?? [];
+}
+
+async function invalidateNoteAttachments(noteUUID: string): Promise<void> {
+  await queryClient.invalidateQueries({
+    queryKey: noteAttachmentsQuery(noteUUID).queryKey,
+  });
+}
+
+/**
+ * Upload a file as attachment of a note.
+ *
+ * If `replace` is `false`, an existing attachment with the same name is
+ * not replaced, and "exists" is returned instead.
+ */
+export async function uploadAttachment(
+  noteUUID: string,
+  file: Blob,
+  filename: string,
+  { replace }: { replace: boolean },
+): Promise<Attachment | UploadError> {
+  const result = await uploadFile(noteUUID, normalizeFilename(filename), file, {
+    replace,
+  });
+  if (result !== "exists") await invalidateNoteAttachments(noteUUID);
+  return result;
+}
+
+const MAX_UNIQUE_NAME_ATTEMPTS = 10;
+
+/**
+ * Upload a file as new attachment of a note, never replacing one.
+ *
+ * If an attachment with the file's name exists, a number is added to the
+ * name, e.g. "image-2.png".
+ */
+export async function uploadNewAttachment(
+  noteUUID: string,
+  file: File,
+): Promise<Attachment | Exclude<UploadError, "exists">> {
+  const attachments = await queryClient.fetchQuery(
+    noteAttachmentsQuery(noteUUID),
+  );
+  const taken = attachments.map((a) => a.filename);
+  const baseName = file.name || "file";
+  for (let i = 0; i < MAX_UNIQUE_NAME_ATTEMPTS; i++) {
+    const filename = uniqueFilename(baseName, taken);
+    const result = await uploadAttachment(noteUUID, file, filename, {
+      replace: false,
+    });
+    if (result !== "exists") return result;
+    // Another upload took the name in the meantime.
+    taken.push(filename);
+  }
+  throw new Error(`Could not find an unused filename for ${baseName}`);
+}
+
+const GQL_RENAME_ATTACHMENT = gql`
+  ${GQL_ATTACHMENT_FRAGMENT}
+  mutation RenameAttachment(
+    $noteUUID: ID!
+    $filename: String!
+    $newFilename: String!
+  ) {
+    attachment: renameAttachment(
+      noteUUID: $noteUUID
+      filename: $filename
+      newFilename: $newFilename
+    ) {
+      __typename
+      ...AttachmentFragment
+      ... on UserError {
+        message
+      }
+    }
+  }
+`;
+
+type RenameAttachmentVars = {
+  noteUUID: string;
+  filename: string;
+  newFilename: string;
+};
+
+interface RenameAttachmentResponse {
+  attachment:
+    | ({ __typename: "Attachment" } & Attachment)
+    | {
+        __typename: "UnknownItemError" | "DuplicateItemError" | "ValueError";
+        message: string;
+      };
+}
+
+export type RenameAttachmentError = "unknown" | "duplicate" | "invalid";
+
+export async function renameAttachment(
+  noteUUID: string,
+  filename: string,
+  newFilename: string,
+): Promise<Attachment | RenameAttachmentError> {
+  const { attachment } = await gqlClient.request<
+    RenameAttachmentResponse,
+    RenameAttachmentVars
+  >(GQL_RENAME_ATTACHMENT, { noteUUID, filename, newFilename });
+  await invalidateNoteAttachments(noteUUID);
+  switch (attachment.__typename) {
+    case "UnknownItemError":
+      return "unknown";
+    case "DuplicateItemError":
+      return "duplicate";
+    case "ValueError":
+      return "invalid";
+  }
+  return attachment;
+}
+
+const GQL_DELETE_ATTACHMENT = gql`
+  mutation DeleteAttachment($noteUUID: ID!, $filename: String!) {
+    deleteAttachment(noteUUID: $noteUUID, filename: $filename)
+  }
+`;
+
+type DeleteAttachmentVars = {
+  noteUUID: string;
+  filename: string;
+};
+
+interface DeleteAttachmentResponse {
+  deleteAttachment: boolean;
+}
+
+export async function deleteAttachment(
+  noteUUID: string,
+  filename: string,
+): Promise<boolean> {
+  const { deleteAttachment } = await gqlClient.request<
+    DeleteAttachmentResponse,
+    DeleteAttachmentVars
+  >(GQL_DELETE_ATTACHMENT, { noteUUID, filename });
+  await invalidateNoteAttachments(noteUUID);
+  return deleteAttachment;
 }

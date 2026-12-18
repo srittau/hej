@@ -36,6 +36,8 @@ pylibs/hej/          Python backend package (flat; tests live alongside code)
   testutil_*.py      Shared test fixtures (DB and GraphQL helpers)
 src/                 React/TypeScript frontend
   gql.ts             All GraphQL queries/mutations and TanStack Query hooks
+  files.ts           REST upload of attachments (used by gql.ts)
+  Attachment.ts      `Attachment` type, Markdown reference/URL helpers
   Router.tsx         Routes, loaders, and actions
   auth.ts            Session cookie helpers
   *.module.css       CSS modules per component
@@ -74,7 +76,8 @@ pnpm run lint          # eslint src
 pnpm run format        # format src with prettier
 pnpm run format:check  # check formatting without changing files
 pnpm run build         # tsc type check + vite build into dist/
-pnpm run start         # vite dev server on :5173, proxies /graphql to :8000
+pnpm run start         # vite dev server on :5173, proxies /graphql and
+                       # /files to :8000
 ```
 
 Always run frontend tests with `pnpm run test:ci`, which runs the browser
