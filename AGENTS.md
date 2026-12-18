@@ -56,7 +56,7 @@ Python (run via `uv run` or inside the activated `.venv`):
 ```sh
 uv run poe test        # pytest
 uv run poe lint        # ruff check pylibs
-uv run poe typecheck   # mypy pylibs (strict)
+uv run poe typecheck   # ty check (strict)
 uv run poe format      # ruff format pylibs
 uv run poe format-check  # check formatting without changing files
 uv run poe start       # dev backend on :8000 with auto-reload
@@ -93,10 +93,11 @@ touched: `typecheck`, `lint`, `format-check`, and `test` for Python;
 - Imports are sorted by ruff/isort with a dedicated `hej` section after
   third-party imports, and `combine-as-imports`. Within the package, both
   `from .module import ...` and `from hej.module import ...` are used.
-- mypy runs in strict mode (`disallow_untyped_defs`,
-  `disallow_any_generics`, `warn_return_any`, etc.). Every function needs
-  full type annotations. Use modern syntax (`X | None`, PEP 695 generics,
-  `collections.abc` types).
+- Type checking uses ty, with warnings treated as errors and several
+  opt-in rules enabled (`missing-type-argument`, `unsound-return`,
+  `possibly-*`, etc.; see `[tool.ty.rules]` in `pyproject.toml`). Every
+  function needs full type annotations. Use modern syntax (`X | None`,
+  PEP 695 generics, `collections.abc` types).
 - All database and resolver code is `async`. Use
   `async with open_transaction(db_url()) as db:` for DB access; the
   transaction commits on success and rolls back on exceptions.

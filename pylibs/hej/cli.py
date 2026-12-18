@@ -79,7 +79,9 @@ def _read_text(text: str | None) -> str:
     if text is not None:
         return text
     else:
-        return sys.stdin.read()
+        read = sys.stdin.read()
+        assert isinstance(read, str)
+        return read
 
 
 @cli.command()

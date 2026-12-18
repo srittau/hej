@@ -1,3 +1,5 @@
+# ty: ignore[invalid-type-form]
+
 from __future__ import annotations
 
 import asyncio
@@ -7,7 +9,7 @@ import logging
 import os
 from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import Any, Literal, Required, TypedDict, cast
+from typing import Any, Concatenate, Literal, Required, TypedDict, cast
 from uuid import UUID
 
 from ariadne import (
@@ -103,18 +105,27 @@ def schema_file() -> Path:
     return path
 
 
-def require_auth[F: Callable[..., Awaitable[Any]]](f: F) -> F:
+def require_auth[T, **P, R](
+    f: Callable[
+        Concatenate[T, GraphQLResolveInfo[InfoContext], P], Awaitable[R]
+    ],
+) -> Callable[
+    Concatenate[T, GraphQLResolveInfo[InfoContext], P], Awaitable[R]
+]:
     @functools.wraps(f)
-    async def check_auth(  # type: ignore[misc]
-        obj: Any, info: GraphQLResolveInfo[InfoContext], **kwargs: Any
-    ) -> Any:
+    async def check_auth(
+        obj: T,
+        info: GraphQLResolveInfo[InfoContext],
+        *args: P.args,
+        **kwargs: P.kwargs,
+    ) -> R:
         assert isinstance(info.context, dict)
         if not info.context.get("auth", False):
             await authenticate(info.context["request"])
             info.context["auth"] = True
-        return await f(obj, info, **kwargs)
+        return await f(obj, info, *args, **kwargs)
 
-    return check_auth  # type: ignore
+    return check_auth
 
 
 type_defs = load_schema_from_path(str(schema_file()))
@@ -146,9 +157,11 @@ def parse_color_value(value: str) -> Color:
     return cast(Color, value.lower())
 
 
-def resolve_result_type(obj: object, *_: Any) -> str:
+def resolve_result_type(obj: object, *_: object) -> str:
     if isinstance(obj, dict):
-        return cast(str, obj["__typename"])
+        tn = obj["__typename"]
+        assert isinstance(tn, str)
+        return tn
     return type(obj).__name__
 
 
@@ -166,7 +179,8 @@ async def resolve_note_labels(
     note: Note,
     info: GraphQLResolveInfo[InfoContext],
 ) -> list[Label]:
-    task = info.context.get("note_labels")
+    ctx: InfoContext = info.context
+    task = ctx.get("note_labels")
     if task is None:
         task = asyncio.ensure_future(_load_labels_by_note())
         info.context["note_labels"] = task
@@ -201,7 +215,9 @@ async def resolve_label_note_count(
 async def _label_notes(
     info: GraphQLResolveInfo[InfoContext], label_uuid: UUID
 ) -> list[Note]:
-    tasks = info.context.setdefault("label_notes", {})
+    tasks: dict[UUID, asyncio.Task[list[Note]]] = info.context.setdefault(
+        "label_notes", {}
+    )
     task = tasks.get(label_uuid)
     if task is None:
         task = asyncio.ensure_future(_load_notes_by_label(label_uuid))

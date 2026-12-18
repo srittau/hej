@@ -28,8 +28,8 @@ jobs:
           python-version: "3.14"
       - name: Install Python packages
         run: uv sync --locked
-      - name: Type check with mypy
-        run: uv run poe typecheck --no-incremental
+      - name: Type check with ty
+        run: uv run poe typecheck
       - name: Lint with ruff
         run: uv run poe lint
       - name: Check formatting with ruff

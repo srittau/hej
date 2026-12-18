@@ -47,10 +47,7 @@ OLD_LAST_CHANGED: Final = "2000-01-01T12:00:00Z"
 
 async def note_last_changed(fix: IntegrationFixture, uuid: UUID) -> str:
     rows = await fix.select_all_rows("notes")
-    return cast(
-        str,
-        next(r["last_changed"] for r in rows if r["uuid"] == str(uuid)),
-    )
+    return next(r["last_changed"] for r in rows if r["uuid"] == str(uuid))
 
 
 class TestNotes:

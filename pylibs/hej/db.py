@@ -72,8 +72,9 @@ class _ConnectionBase:
     async def execute(
         self, query: LiteralString, parameters: Iterable[Any] | None = None
     ) -> int:
-        async with await self.db.execute(query, parameters) as c:
-            return c.rowcount  # type: ignore
+        cursor = await self.db.execute(query, parameters)
+        async with cursor:
+            return cursor.rowcount
 
     async def execute_fetchall(
         self, query: LiteralString, parameters: Iterable[Any] | None = None
@@ -158,7 +159,7 @@ class Transaction(_ConnectionBase):
         self,
         type: type[BaseException] | None,
         exc: BaseException | None,
-        tb: TracebackType,
+        tb: TracebackType | None,
     ) -> None:
         if type is None:
             await self.db.commit()
