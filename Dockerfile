@@ -35,5 +35,6 @@ COPY ./logging.yml /app/logging.yml
 ENV HEJ_GQL_SCHEMA_PATH=/app/schema.graphql \
     HEJ_DB_SCHEMA_PATH=/app/db-versions \
     HEJ_DB_PATH=/app/data/hej.sqlite \
+    HEJ_ATTACHMENTS_PATH=/app/data/hej-attachments \
     HEJ_STATIC_PATH=/app/www-data
 CMD ["hej.app:app"]
