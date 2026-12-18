@@ -8,6 +8,7 @@ WORKDIR /build
 RUN corepack enable
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.json index.html ./
 RUN pnpm install --frozen-lockfile
+COPY vite.config.ts postcss.config.js ./
 COPY public/ public/
 COPY src/ src/
 RUN pnpm build
