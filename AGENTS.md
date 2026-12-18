@@ -65,7 +65,7 @@ uv run poe start       # dev backend on :8000 with auto-reload
 JavaScript/TypeScript:
 
 ```sh
-pnpm run test:ci       # vitest, single run (browser mode, Chromium via Playwright)
+pnpm run test:ci       # vitest, single run, headless Chromium via Playwright
 pnpm run lint          # eslint src
 pnpm run format        # format src with prettier
 pnpm run format:check  # check formatting without changing files
@@ -73,8 +73,9 @@ pnpm run build         # tsc type check + vite build into dist/
 pnpm run start         # vite dev server on :5173, proxies /graphql to :8000
 ```
 
-Do not use `pnpm run test`; it starts vitest in watch mode and never exits.
-Frontend tests need a Playwright Chromium install
+Always run frontend tests with `pnpm run test:ci`, which runs the browser
+headless. Do not use `pnpm run test` or plain `vitest`: they start vitest
+in watch mode, which never exits, and open a visible browser window. Frontend tests need a Playwright Chromium install
 (`pnpm exec playwright install chromium`).
 
 The dev backend uses the password `sikrit` and the database at
