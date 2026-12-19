@@ -34,11 +34,11 @@ export async function uploadFile(
     credentials: "same-origin",
   });
   switch (response.status) {
-    case 400:
+    case 400: // Bad Request
       return "invalid";
-    case 412:
+    case 412: // Precondition Failed (If-None-Match failure)
       return "exists";
-    case 413:
+    case 413: // Content Too Large
       return "too-large";
   }
   if (!response.ok) {
