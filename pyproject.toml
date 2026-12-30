@@ -13,20 +13,20 @@ dependencies = [
     "click>=8.5.0,<9",
     "graphql-core>=3.3.1,<4",
     "python-slugify>=9.2.0,<10",
-    "starlette>=1.10.0,<2",
+    "starlette>=1.11.2,<2",
     "uvicorn[standard]>=0.56.0",
 ]
 
 [dependency-groups]
 dev = [
     "asserts ~= 0.14.0",
-    "httpx2>=2.18.1",
+    "httpx2>=2.18.2",
     "poethepoet>=0.49.0",
     "pytest>=9.2.0",
     "pytest-asyncio>=1.5.0",
     "pytest-mock>=3.17.0",
-    "ruff~=0.17.6",
-    "ty>=1.4.0",
+    "ruff~=0.17.8",
+    "ty>=1.5.0",
     "types-aiofiles>=25.1.0.20260518",
 ]
 
